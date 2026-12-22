@@ -243,6 +243,15 @@ def test_risk(code):
     assert detect_risk_signal("", 200, None, "https://example.org/security/verify")
     assert detect_risk_signal("/captcha", 200)
     assert detect_risk_signal("/api", 200, {"code": 0}, "") is None
+    assert (
+        detect_risk_signal(
+            "https://www.zhipin.com/wapi/zpjob/chat/geek/info?uid=123&securityId=abc",
+            200,
+            {"code": 0},
+            "https://www.zhipin.com/web/chat/index",
+        )
+        is None
+    )
 
 
 async def test_default_transport(monkeypatch):

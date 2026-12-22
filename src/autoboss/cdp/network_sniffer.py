@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from autoboss.models import utc_now
 
@@ -33,7 +34,9 @@ def detect_risk_signal(
 ) -> str | None:
     if status in (403, 429):
         return f"HTTP {status}"
-    if re.search(r"captcha|verify|security|/web/user/|/login\b", f"{url} {page_url}", re.I):
+    url_path = urlsplit(url).path if url else ""
+    page_path = urlsplit(page_url).path if page_url else ""
+    if re.search(r"captcha|verify|security|/web/user/|/login\b", f"{url_path} {page_path}", re.I):
         return "Verification or login required"
     if isinstance(json_data, dict):
         code = str(json_data.get("code"))

@@ -10,6 +10,9 @@ from autoboss.cdp.client import CDPCommandError
 from autoboss.cdp.network_sniffer import CDPNetworkSniffer
 from autoboss.collector.boss_inbox import (
     BossInboxCollector,
+    parse_history_messages_payload,
+    parse_inbox_friend_list_payload,
+    parse_inbox_geek_info_payload,
     parse_inbox_header_metadata,
 )
 from autoboss.collector.rate_limiter import RateLimiter
@@ -168,9 +171,13 @@ async def test_inspect_inbound_candidate_persists_and_captures_screenshot(tmp_pa
                     "messages": ["HR您好，我有Python/Agent经验"],
                     "resume_text": "工作经历：主导AI Agent平台研发",
                     "has_canvas": True,
+                    "has_attachment_resume": False,
                     "share_url": "https://zpurl.cn/demo123",
                     "full_text": "",
                 },
+                None,  # _RESUME_SCROLL_INFO_JS (no iframe in this unit test -> fallback)
+                None,  # _READ_RESUME_CANVAS_JS
+                True,  # _CLOSE_MODAL_JS
             ]
         )
         sniffer = CDPNetworkSniffer(cdp)
@@ -212,3 +219,82 @@ async def test_inspect_missing_candidate_raises_and_does_not_burn_quota(tmp_path
         assert limiter.check_quota(ActionType.DETAIL_VIEW) == 40
     finally:
         db.close()
+
+
+def test_parse_live_inbox_api_payloads():
+    friends = parse_inbox_friend_list_payload(
+        {
+            "zpData": {
+                "friendList": [
+                    {
+                        "uid": 999,
+                        "name": "陈测试",
+                        "age": "33",
+                        "jobName": "高级全栈工程师",
+                        "lastTime": "14:10",
+                        "lastTS": 1797919800000,
+                        "relationType": 5,
+                        "sourceType": 2,
+                    }
+                ]
+            }
+        }
+    )
+    assert len(friends) == 1
+    assert friends[0]["uid"] == "999" and friends[0]["age"] == 33
+    assert friends[0]["relation_type"] == 5
+
+    info = parse_inbox_geek_info_payload(
+        {
+            "zpData": {
+                "data": {
+                    "uid": 999,
+                    "name": "陈测试",
+                    "ageDesc": "33岁",
+                    "year": "8年",
+                    "edu": "本科",
+                    "school": "某大学",
+                    "major": "软件工程",
+                    "city": "南京",
+                    "price": "30-45K",
+                    "positionStatus": "离职-随时到岗",
+                    "inCount": 1,
+                    "outCount": 0,
+                    "workExpList": [
+                        {"timeDesc": "2021.03-至今", "company": "某大厂", "positionName": "后端"}
+                    ],
+                    "eduExpList": [
+                        {
+                            "timeDesc": "2014-2018",
+                            "school": "某大学",
+                            "major": "软件工程",
+                            "degree": "本科",
+                        }
+                    ],
+                }
+            }
+        }
+    )
+    assert info["city"] == "南京" and info["years_experience"] == 8.0
+    assert info["age"] == 33 and info["work_experiences"][0].company == "某大厂"
+
+    hist = parse_history_messages_payload(
+        {
+            "zpData": {
+                "messages": [
+                    {
+                        "from": {"uid": 999},
+                        "body": {"type": 1, "text": "您好，熟悉Linux和Go"},
+                    },
+                    {
+                        "from": {"uid": 999},
+                        "body": {"type": 12, "fileName": "resume.pdf"},
+                    },
+                ]
+            }
+        },
+        "999",
+    )
+    assert hist["initiated_by_candidate"] is True
+    assert hist["has_attachment_resume_msg"] is True
+    assert "[候选人] 您好，熟悉Linux和Go" in hist["messages"][0]

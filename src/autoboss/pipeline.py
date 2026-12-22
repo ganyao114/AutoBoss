@@ -708,8 +708,11 @@ async def list_inbound_candidates(
     tab: str = "new_greetings",
     unread_only: bool = False,
     job_filter: str = "",
+    since_days: int | None = None,
+    max_age: int | None = None,
+    initiated_only: bool = False,
     max_candidates: int = 50,
-    max_scrolls: int = 8,
+    max_scrolls: int = 12,
     save_to_job_id: str | None = None,
     profile: ProfileConfig | None = None,
     cdp_client: CDPClient | None = None,
@@ -725,6 +728,9 @@ async def list_inbound_candidates(
                 tab=tab,
                 unread_only=unread_only,
                 job_filter=job_filter,
+                since_days=since_days,
+                max_age=max_age,
+                initiated_only=initiated_only,
                 max_candidates=max_candidates,
                 max_scrolls=max_scrolls,
             )
@@ -739,6 +745,7 @@ async def list_inbound_candidates(
                     source="boss_inbox",
                     name=item.name,
                     name_masked=item.name_masked,
+                    age=item.age,
                     expected_position=item.job_title,
                     active_status=f"主动消息({item.time_text})" if item.time_text else "主动消息",
                     summary_text=item.last_message,
@@ -759,6 +766,8 @@ async def inspect_inbound_candidate(
     profile: ProfileConfig | None = None,
     open_resume_detail: bool = True,
     capture_screenshot: bool = True,
+    include_attachment_resume: bool = True,
+    max_scroll_captures: int = 8,
     cdp_client: CDPClient | None = None,
 ) -> InboundCandidateInspection:
     """Open one inbound candidate in BOSS chat inbox (read-only) to extract resume & messages."""
@@ -773,4 +782,6 @@ async def inspect_inbound_candidate(
                 job_id=resolved_job_id,
                 open_resume_detail=open_resume_detail,
                 capture_screenshot=capture_screenshot,
+                include_attachment_resume=include_attachment_resume,
+                max_scroll_captures=max_scroll_captures,
             )

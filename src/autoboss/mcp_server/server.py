@@ -443,13 +443,16 @@ async def autoboss_list_inbound_candidates(
     tab: Literal["new_greetings", "all", "chatting"] = "new_greetings",
     unread_only: bool = False,
     job_filter: str = "",
+    since_days: int | None = None,
+    max_age: int | None = None,
+    initiated_only: bool = False,
     max_candidates: int = 50,
-    max_scrolls: int = 8,
+    max_scrolls: int = 12,
     save_to_job_id: str | None = None,
     profile_path: str | None = None,
     settings_path: str = DEFAULT_SETTINGS,
 ) -> dict[str, Any]:
-    """List candidates who proactively messaged/greeted in the BOSS chat inbox (新招呼/未读)."""
+    """List proactively-messaged candidates in BOSS inbox (supports since_days/max_age filters)."""
     settings = _load_resolved_settings(settings_path)
     profile = _load_resolved_profile(profile_path)[0] if profile_path else None
     result = await list_inbound_candidates(
@@ -457,6 +460,9 @@ async def autoboss_list_inbound_candidates(
         tab=tab,
         unread_only=unread_only,
         job_filter=job_filter,
+        since_days=since_days,
+        max_age=max_age,
+        initiated_only=initiated_only,
         max_candidates=max_candidates,
         max_scrolls=max_scrolls,
         save_to_job_id=save_to_job_id,
@@ -478,6 +484,9 @@ async def autoboss_list_inbound_candidates(
         "tab_label": result["tab_label"],
         "unread_only": result["unread_only"],
         "job_filter": result["job_filter"],
+        "since_days": result.get("since_days"),
+        "max_age": result.get("max_age"),
+        "initiated_only": result.get("initiated_only"),
         "new_greeting_total": result["new_greeting_total"],
         "count": len(serialized),
         "saved_to_job_id": result["saved_to_job_id"],
@@ -493,9 +502,11 @@ async def autoboss_inspect_inbound_candidate(
     profile_path: str | None = None,
     open_resume_detail: bool = True,
     capture_screenshot: bool = True,
+    include_attachment_resume: bool = True,
+    max_scroll_captures: int = 8,
     settings_path: str = DEFAULT_SETTINGS,
 ) -> dict[str, Any]:
-    """Open one inbound candidate chat (read-only) to extract resume, messages and screenshot."""
+    """Read-only inspect inbound candidate chat, geek/info, historyMsg and tiled Canvas resume."""
     settings = _load_resolved_settings(settings_path)
     profile = _load_resolved_profile(profile_path)[0] if profile_path else None
     inspection = await inspect_inbound_candidate(
@@ -505,6 +516,8 @@ async def autoboss_inspect_inbound_candidate(
         profile=profile,
         open_resume_detail=open_resume_detail,
         capture_screenshot=capture_screenshot,
+        include_attachment_resume=include_attachment_resume,
+        max_scroll_captures=max_scroll_captures,
     )
     payload = inspection.model_dump(mode="json", exclude={"candidate"})
     if settings.privacy.mask_pii_before_llm:
@@ -519,6 +532,16 @@ async def autoboss_inspect_inbound_candidate(
         payload["header_summary"] = clean_text(payload["header_summary"])
         payload["detail_text"] = clean_text(payload["detail_text"])
         payload["messages"] = [clean_text(m) for m in payload["messages"]]
+        for exp in payload.get("work_experiences") or []:
+            if isinstance(exp, dict):
+                for field in ("company", "title", "description"):
+                    if field in exp and isinstance(exp[field], str):
+                        exp[field] = clean_text(exp[field])
+        for edu in payload.get("educations") or []:
+            if isinstance(edu, dict):
+                for field in ("school", "major", "degree"):
+                    if field in edu and isinstance(edu[field], str):
+                        edu[field] = clean_text(edu[field])
     return payload
 
 

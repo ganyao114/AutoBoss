@@ -252,6 +252,15 @@ def test_risk(code):
         )
         is None
     )
+    assert (
+        detect_risk_signal(
+            "https://www.zhipin.com/zhipin-security/web/boss/aegis_bg.wasm",
+            200,
+            None,
+            "https://www.zhipin.com/web/chat/index",
+        )
+        is None
+    )
 
 
 async def test_default_transport(monkeypatch):

@@ -141,6 +141,41 @@ def test_flat():
     assert parse_recruiter_list_payload({}, "j") == []
 
 
+def test_live_search_geeks_payload():
+    payload = {
+        "zpData": {
+            "geeks": [
+                {
+                    "geekCard": {
+                        "expectId": 9988,
+                        "encryptGeekId": "enc9988",
+                        "name": "陈**",
+                        "city": "广州",
+                        "workYear": "8年",
+                        "salary": "25-35K",
+                        "highestDegreeName": "本科",
+                        "eduSchool": "测试大学",
+                        "activeDesc": "本周活跃",
+                        "current": {"name": "示例科技·产品经理"},
+                        "expect": {"name": " 游戏平台产品经理"},
+                        "geekDesc": {"name": "负责游戏启动器与社区增长"},
+                        "contact": False,
+                    }
+                }
+            ]
+        }
+    }
+    (record,) = parse_recruiter_list_payload(payload, "job-pm", "Steam")
+    assert record.expect_id == "9988" and record.city == "广州"
+    assert record.years_experience == 8.0 and record.education == "本科"
+    assert record.school == "测试大学" and record.active_status == "本周活跃"
+    assert record.expected_position == "游戏平台产品经理"
+    assert record.summary_text == "负责游戏启动器与社区增长"
+    assert record.work_experiences[0].company == "示例科技"
+    assert record.work_experiences[0].title == "产品经理"
+    assert not record.already_contacted
+
+
 def test_detail_text():
     text, share = parse_recruiter_detail_payload(DETAIL)
     assert all(
@@ -264,7 +299,7 @@ def listing(*ids, endpoint="zpjob/rec/geek/list"):
 
 
 async def test_collect(collector, profile, tmp_path):
-    collector.settings.cdp.boss_search_url += "?tag=x&query=old#search"
+    collector.settings.cdp.boss_search_url += "?tag=x&keywords=old#search"
     cdp = collector.cdp
     cdp.batches = [
         [listing("a"), listing("b")],
@@ -276,7 +311,7 @@ async def test_collect(collector, profile, tmp_path):
     records, checkpoint = await collector.collect_candidates(profile, raw_dir=raw)
     assert [c.expect_id for c in records] == list("abcde")
     assert records[0].keyword_matched == "AI 开发" and records[-1].keyword_matched == "Python"
-    assert [parse_qs(urlsplit(u).query)["query"][0] for u in cdp.urls] == profile.search.keywords
+    assert [parse_qs(urlsplit(u).query)["keywords"][0] for u in cdp.urls] == profile.search.keywords
     assert all(parse_qs(urlsplit(u).query)["tag"] == ["x"] for u in cdp.urls)
     assert len(cdp.scrolls) == 2 and checkpoint == {"keyword_idx": 2, "collected": 5}
     snapshots = [json.loads(p.read_text(encoding="utf8")) for p in raw.glob("*.json")]

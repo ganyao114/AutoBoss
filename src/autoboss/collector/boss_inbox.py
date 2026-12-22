@@ -563,12 +563,16 @@ def _set_resume_scroll_js(top_px: int) -> str:
 
 _CLOSE_MODAL_JS = r"""
 (() => {
-  const btn = document.querySelector(
+  const btns = document.querySelectorAll(
     '.resume-detail-wrap .close-btn, .resume-common-dialog .close-btn,'
-    + ' .dialog-wrap.active .close-btn'
+    + ' .dialog-wrap.active .close-btn, .dialog-wrap.active .boss-popup__close,'
+    + ' .dialog-wrap.active .icon-close'
   );
-  if (btn) { btn.click(); return true; }
-  return false;
+  let closed = false;
+  for (const btn of btns) {
+    if (btn.getClientRects().length) { btn.click(); closed = true; }
+  }
+  return closed;
 })()
 """
 

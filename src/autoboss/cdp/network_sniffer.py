@@ -29,6 +29,11 @@ class CapturedResponse:
     captured_at: datetime = field(default_factory=utc_now)
 
 
+_STATIC_ASSET_EXT_RE = re.compile(
+    r"\.(?:js|mjs|css|wasm|png|jpe?g|webp|gif|svg|woff2?|ttf|ico|map)$", re.I
+)
+
+
 def detect_risk_signal(
     url: str, status: int, json_data: dict | list | None = None, page_url: str = ""
 ) -> str | None:
@@ -36,7 +41,8 @@ def detect_risk_signal(
         return f"HTTP {status}"
     url_path = urlsplit(url).path if url else ""
     page_path = urlsplit(page_url).path if page_url else ""
-    if re.search(r"captcha|verify|security|/web/user/|/login\b", f"{url_path} {page_path}", re.I):
+    check_url = "" if _STATIC_ASSET_EXT_RE.search(url_path) else url_path
+    if re.search(r"captcha|verify|security|/web/user/|/login\b", f"{check_url} {page_path}", re.I):
         return "Verification or login required"
     if isinstance(json_data, dict):
         code = str(json_data.get("code"))

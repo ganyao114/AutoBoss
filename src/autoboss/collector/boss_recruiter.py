@@ -32,7 +32,11 @@ from .base import (
 )
 from .rate_limiter import ApprovalRequiredError, CircuitBreakerError, RateLimiter
 
-LIST_API_PATTERNS = (r"wapi/zpjob/(?:rec/geek/list|search/geek|geek/list)\b", r"geek/list\b")
+LIST_API_PATTERNS = (
+    r"wapi/zpitem/web/boss/search/geeks\.json\b",
+    r"wapi/zpjob/(?:rec/geek/list|search/geek|geek/list)\b",
+    r"geek/list\b",
+)
 DETAIL_API_PATTERNS = (r"wapi/zpjob/view/geek/info\b", r"geek/info\b")
 _LIST = "|".join(LIST_API_PATTERNS)
 _DETAIL = "|".join(DETAIL_API_PATTERNS)
@@ -99,13 +103,23 @@ def _flatten(item: dict) -> dict:
     return data
 
 
+def _nested_text(value: Any) -> str:
+    if isinstance(value, dict):
+        for key in ("content", "name", "text"):
+            text = value.get(key)
+            if isinstance(text, str) and text.strip():
+                return text.strip()
+        return ""
+    return value.strip() if isinstance(value, str) else ""
+
+
 def parse_recruiter_list_payload(
     payload: dict[str, Any], job_id: str, keyword: str = ""
 ) -> list[CandidateRecord]:
     result = []
-    for item in _entries(payload.get("zpData") or {}, "geekList", "list"):
+    for item in _entries(payload.get("zpData") or {}, "geekList", "geeks", "list"):
         data = _flatten(item)
-        expect_id = field_text(data, "expectId", "encryptGeekId")
+        expect_id = field_text(data, "expectId", "encryptGeekId", "encGeekId")
         if not expect_id:
             continue
         name = field_text(data, "geekName", "name")
@@ -113,16 +127,25 @@ def parse_recruiter_list_payload(
         low, high = parse_salary_range_k(salary)
         edus = _education(data)
         first = edus[0] if edus else Education()
-        degree = field_text(data, "geekDegree", "degreeName") or first.degree
-        school = field_text(data, "schoolName", "geekSchool") or first.school
+        degree = field_text(data, "geekDegree", "degreeName", "highestDegreeName") or first.degree
+        school = field_text(data, "schoolName", "geekSchool", "eduSchool") or first.school
         edu = field_text(data, "geekEdu")
         if edu in {"初中", "中专", "高中", "大专", "本科", "硕士", "博士", "研究生"}:
             degree = degree or edu
         else:
             school = school or edu
         contacted = any(
-            str(data.get(k)).lower() in {"true", "1", "yes"} for k in ("haveChat", "contacted")
+            str(data.get(k)).lower() in {"true", "1", "yes"}
+            for k in ("haveChat", "contacted", "contact", "contacting")
         )
+        works = _works(data)
+        if not works:
+            current_text = _nested_text(data.get("current"))
+            if current_text and "·" in current_text:
+                comp, title = current_text.split("·", 1)
+                works = [WorkExperience(company=comp.strip(), title=title.strip())]
+        summary = field_text(data, "desc", "geekDesc") or _nested_text(data.get("geekDesc"))
+        expected_pos = field_text(data, "expectPositionName") or _nested_text(data.get("expect"))
         result.append(
             CandidateRecord(
                 job_id=job_id,
@@ -140,15 +163,15 @@ def parse_recruiter_list_payload(
                 salary_text=salary,
                 salary_k_min=low,
                 salary_k_max=high,
-                city=field_text(data, "expectLocationName", "cityName"),
-                expected_position=field_text(data, "expectPositionName"),
-                active_status=field_text(data, "activeTimeDesc"),
+                city=field_text(data, "expectLocationName", "cityName", "city"),
+                expected_position=expected_pos,
+                active_status=field_text(data, "activeTimeDesc", "activeDesc"),
                 apply_status=field_text(data, "applyStatusDesc"),
                 already_contacted=contacted,
-                work_experiences=_works(data),
+                work_experiences=works,
                 educations=edus,
                 skills=skill_names(data.get("skills") or data.get("matches")),
-                summary_text=field_text(data, "desc", "geekDesc"),
+                summary_text=summary,
             )
         )
     return result
@@ -237,7 +260,7 @@ class BossRecruiterCollector(PassiveCollector):
                 keyword = keywords[idx]
                 url = urls.boss_recruiter_url
                 if keyword:
-                    url = merge_query(urls.boss_search_url, query=keyword)
+                    url = merge_query(urls.boss_search_url, keywords=keyword)
                 self.repo.record_action(
                     ActionRecord(
                         job_id=profile.job.id,

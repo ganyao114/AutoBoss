@@ -1,0 +1,56 @@
+job:
+  id: "senior-ai-agent-eng-2026"
+  title: "高级 AI Agent 工程师"
+  city: "上海"
+  salary_range_k: [25, 45]
+  experience_years: [3, 10]
+  education_min: "本科"
+  jd_summary: |
+    负责企业级 AI Agent 编排框架与工作流引擎研发，具备扎实 Python/TypeScript 工程能力，
+    熟悉 LLM Function Calling、MCP 协议、RAG 评测与生产环境稳定性落地。
+
+search:
+  keywords:
+    - "AI Agent"
+    - "LLM 应用开发"
+    - "大模型工程"
+    - "MCP"
+    - "LangGraph"
+  max_pages_per_keyword: 4
+  max_new_candidates_per_run: 150
+  dedup_cooldown_days: 30
+
+filter_l1:
+  max_expected_salary_k: 50
+  min_expected_salary_k: 15
+  min_years: 2
+  max_years: 15
+  max_age: 42
+  min_education: "本科"
+  exclude_active_status:
+    - "半年前活跃"
+    - "1年前活跃"
+  exclude_already_contacted: true
+  exclude_companies_contains: []
+  required_any_keywords: []
+
+scoring_rubric:
+  must_have:
+    - "具备真实生产环境 LLM/Agent 项目落地经验（非纯 Demo/调包）"
+    - "扎实的 Python 或 TypeScript 后端工程能力"
+  nice_to_have:
+    - "熟悉 MCP 协议、Browser Automation 或复杂工作流编排"
+    - "有高并发系统架构或开源项目贡献经历"
+  red_flags:
+    - "近 3 年跳槽超过 3 次且无合理解释"
+    - "简历仅有培训班或套壳项目经历"
+  l2_pass_threshold: 72
+  l3_top_k: 15
+
+rate_limit:
+  scroll_delay_sec: [3.0, 7.5]
+  keyword_cooldown_sec: [20.0, 45.0]
+  detail_view_delay_sec: [8.0, 18.0]
+  greet_delay_sec: [10.0, 22.0]
+  daily_max_detail_views: 40
+  daily_max_greetings: 20

@@ -1,0 +1,36 @@
+cdp:
+  host: "127.0.0.1"
+  port: 9222
+  chrome_path: null
+  user_data_dir: "data/chrome_profile"
+  connect_timeout_sec: 15.0
+  request_timeout_sec: 30.0
+  boss_recruiter_url: "https://www.zhipin.com/web/chat/recommend"
+  boss_search_url: "https://www.zhipin.com/web/chat/search"
+  boss_market_url: "https://www.zhipin.com/web/geek/job"
+
+llm:
+  provider: "openai_compat"   # openai_compat | mock
+  base_url: "https://api.openai.com/v1"
+  api_key: ""                 # Recommend setting AUTOBOSS_LLM_API_KEY env var
+  model_l2: "gpt-4o-mini"
+  model_l3: "gpt-4o"
+  temperature: 0.2
+  timeout_sec: 60.0
+  max_retries: 2
+  l2_concurrency: 4
+  l2_batch_size: 1
+
+privacy:
+  mask_pii_before_llm: true
+  retention_days: 14
+
+storage:
+  db_path: "data/autoboss.db"
+  raw_dir: "data/raw"
+  screenshots_dir: "data/screenshots"
+  reports_dir: "data/reports"
+
+notifier:
+  webhook_url: ""
+  webhook_type: "generic"     # generic | feishu | wecom

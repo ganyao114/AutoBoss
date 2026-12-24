@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class JobConfig(BaseModel):
@@ -30,9 +31,22 @@ class JobConfig(BaseModel):
 
 class SearchConfig(BaseModel):
     keywords: list[str] = Field(default_factory=list)
+    cities: list[str] = Field(default_factory=list)
+    max_cities_per_run: int = Field(default=2, ge=1, le=6)
     max_pages_per_keyword: int = Field(default=3, ge=1, le=20)
     max_new_candidates_per_run: int = Field(default=150, ge=1, le=1000)
     dedup_cooldown_days: int = Field(default=30, ge=0, le=365)
+
+    @model_validator(mode="after")
+    def _validate_cities(self) -> SearchConfig:
+        unique_cities = list(dict.fromkeys(c.strip() for c in self.cities if c.strip()))
+        self.cities = unique_cities
+        if len(unique_cities) > self.max_cities_per_run:
+            raise ValueError(
+                f"Configured {len(unique_cities)} cities exceeds max_cities_per_run="
+                f"{self.max_cities_per_run}; split multi-city scans across sessions/days."
+            )
+        return self
 
 
 class FilterL1Config(BaseModel):
@@ -57,18 +71,25 @@ class ScoringRubricConfig(BaseModel):
 
 
 class RateLimitConfig(BaseModel):
-    scroll_delay_sec: tuple[float, float] = (3.0, 7.5)
-    keyword_cooldown_sec: tuple[float, float] = (20.0, 45.0)
+    scroll_delay_sec: tuple[float, float] = (4.0, 9.0)
+    keyword_cooldown_sec: tuple[float, float] = (25.0, 55.0)
     detail_view_delay_sec: tuple[float, float] = (8.0, 18.0)
     greet_delay_sec: tuple[float, float] = (10.0, 22.0)
+    batch_rest_every: int = Field(default=12, ge=0, le=100)
+    batch_rest_delay_sec: tuple[float, float] = (120.0, 240.0)
+    hourly_max_searches: int = Field(default=12, ge=1, le=60)
+    daily_max_searches: int = Field(default=35, ge=1, le=200)
     daily_max_detail_views: int = Field(default=40, ge=1, le=200)
     daily_max_greetings: int = Field(default=20, ge=1, le=100)
+    risk_cooldown_hours: float = Field(default=24.0, ge=0.0, le=168.0)
+    quota_scope: Literal["account", "job"] = "account"
 
     @field_validator(
         "scroll_delay_sec",
         "keyword_cooldown_sec",
         "detail_view_delay_sec",
         "greet_delay_sec",
+        "batch_rest_delay_sec",
     )
     @classmethod
     def _validate_delay(cls, value: tuple[float, float]) -> tuple[float, float]:
@@ -91,16 +112,40 @@ class ProfileConfig(BaseModel):
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
+
+
 class CDPSettings(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=9222, ge=1024, le=65535)
     chrome_path: str | None = None
     user_data_dir: str = "data/chrome_profile"
+    account_id: str = "default"
     connect_timeout_sec: float = 15.0
     request_timeout_sec: float = 30.0
     boss_recruiter_url: str = "https://www.zhipin.com/web/chat/recommend"
     boss_search_url: str = "https://www.zhipin.com/web/chat/search"
     boss_market_url: str = "https://www.zhipin.com/web/geek/job"
+
+    @field_validator("account_id")
+    @classmethod
+    def _validate_account_id(cls, value: str) -> str:
+        cleaned = (value or "").strip() or "default"
+        if not _ACCOUNT_ID_RE.fullmatch(cleaned):
+            raise ValueError(
+                f"Invalid account_id '{value}': use 1-48 ASCII letters, digits, '_' or '-'."
+            )
+        return cleaned
+
+    def resolved_user_data_dir(self) -> str:
+        """Return an isolated browser profile path per named account."""
+        if self.account_id == "default":
+            return self.user_data_dir
+        base = Path(self.user_data_dir)
+        suffix = f"_{self.account_id}"
+        if base.name.endswith(suffix):
+            return str(base)
+        return str(base.with_name(base.name + suffix))
 
 
 class LLMSettings(BaseModel):
@@ -210,6 +255,8 @@ def load_settings(
         settings.cdp.host = env_val
     if env_val := os.environ.get("AUTOBOSS_CDP_PORT"):
         settings.cdp.port = int(env_val)
+    if env_val := os.environ.get("AUTOBOSS_CDP_ACCOUNT_ID"):
+        settings.cdp.account_id = CDPSettings._validate_account_id(env_val)
     if env_val := os.environ.get("AUTOBOSS_CHROME_PATH"):
         settings.cdp.chrome_path = env_val
     if env_val := os.environ.get("AUTOBOSS_DB_PATH"):

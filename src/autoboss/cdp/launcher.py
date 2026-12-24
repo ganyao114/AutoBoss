@@ -81,7 +81,7 @@ def launch_browser(settings: CDPSettings, start_url: str | None = None) -> subpr
     browser = find_browser_executable(settings.chrome_path)
     if not browser:
         raise FileNotFoundError("Chrome/Edge not found. Configure cdp.chrome_path.")
-    profile = Path(settings.user_data_dir).expanduser().resolve()
+    profile = Path(settings.resolved_user_data_dir()).expanduser().resolve()
     profile.mkdir(parents=True, exist_ok=True)
     return subprocess.Popen(
         build_launch_command(

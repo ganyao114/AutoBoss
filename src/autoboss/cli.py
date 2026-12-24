@@ -14,6 +14,7 @@ from autoboss.config import load_profile, load_settings
 from autoboss.pipeline import (
     PipelineResult,
     check_environment,
+    clear_risk_lock,
     export_existing_reports,
     greet_approved_candidates,
     open_repository,
@@ -176,12 +177,33 @@ def status(
     _table(
         job,
         {
+            "Account": data.get("account_id", "default"),
+            "Quota scope": data.get("quota_scope", "account"),
             "Total": data["total_candidates"],
             **data["by_state"],
-            "Used today": data["actions_today"],
+            "Used today (job)": data["actions_today"],
             "Remaining today": data["remaining_today"],
+            "Search remaining (1h / day)": (
+                f"{data.get('search_remaining_hour', '-')} / "
+                f"{data.get('search_remaining_today', '-')}"
+            ),
+            "Risk lock": data.get("risk_lock") or "None",
         },
     )
+
+
+@app.command()
+def unlock_risk(
+    settings: Settings = DEFAULT,
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        help="Confirm clearing the account risk cooldown lock after resolving verification.",
+    ),
+):
+    """Inspect or explicitly clear a persistent account risk cooldown lock."""
+    res = clear_risk_lock(load_settings(settings), confirm=yes)
+    _table("Risk lock", res)
 
 
 @app.command()

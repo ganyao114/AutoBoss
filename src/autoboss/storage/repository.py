@@ -17,6 +17,7 @@ from autoboss.models import (
     CandidateState,
     EvaluationResult,
     EvaluationStage,
+    RiskCooldownLock,
     RunRecord,
     utc_now,
 )
@@ -336,11 +337,13 @@ class AutoBossRepository:
 
     def record_action(self, action: ActionRecord) -> ActionRecord:
         cursor = self.conn.execute(
-            """INSERT INTO actions(expect_id,job_id,action_type,status,payload_json,created_at)
-               VALUES(?,?,?,?,?,?)""",
+            """INSERT INTO actions(
+                   expect_id,job_id,account_id,action_type,status,payload_json,created_at
+               ) VALUES(?,?,?,?,?,?,?)""",
             (
                 action.expect_id,
                 action.job_id,
+                action.account_id or "default",
                 action.action_type,
                 action.status,
                 json.dumps(action.payload, ensure_ascii=False),
@@ -349,16 +352,81 @@ class AutoBossRepository:
         )
         return action.model_copy(update={"action_id": cursor.lastrowid})
 
-    def count_actions_since(self, job_id: str, action_type: ActionType, since: datetime) -> int:
+    def count_actions_since(
+        self,
+        job_id: str,
+        action_type: ActionType,
+        since: datetime,
+        *,
+        account_id: str | None = None,
+    ) -> int:
+        if account_id is not None:
+            return self.conn.execute(
+                "SELECT count(*) FROM actions WHERE account_id=? AND action_type=? "
+                "AND created_at>=? AND status != 'FAILED'",
+                (account_id or "default", action_type, _timestamp(since)),
+            ).fetchone()[0]
         return self.conn.execute(
             "SELECT count(*) FROM actions WHERE job_id=? AND action_type=? AND created_at>=? "
             "AND status != 'FAILED'",
             (job_id, action_type, _timestamp(since)),
         ).fetchone()[0]
 
-    def get_pipeline_stats(self, job_id: str) -> dict[str, Any]:
+    def set_risk_lock(
+        self,
+        account_id: str,
+        reason: str,
+        duration_hours: float,
+        *,
+        job_id: str = "",
+    ) -> RiskCooldownLock:
+        if duration_hours < 0:
+            raise ValueError("duration_hours cannot be negative")
+        acct = (account_id or "default").strip() or "default"
+        now = utc_now()
+        expires = now + timedelta(hours=duration_hours)
+        with self.db.transaction():
+            existing = self.get_active_risk_lock(acct)
+            if existing is not None and existing.expires_at > expires:
+                expires = existing.expires_at
+            self.conn.execute(
+                """INSERT INTO risk_locks(account_id,reason,locked_at,expires_at,job_id)
+                   VALUES(?,?,?,?,?)
+                   ON CONFLICT(account_id) DO UPDATE SET
+                   reason=excluded.reason, locked_at=excluded.locked_at,
+                   expires_at=excluded.expires_at, job_id=excluded.job_id""",
+                (acct, reason, _timestamp(now), _timestamp(expires), job_id),
+            )
+        return RiskCooldownLock(
+            account_id=acct, reason=reason, locked_at=now, expires_at=expires, job_id=job_id
+        )
+
+    def get_active_risk_lock(self, account_id: str = "default") -> RiskCooldownLock | None:
+        acct = (account_id or "default").strip() or "default"
+        row = self.conn.execute(
+            "SELECT account_id,reason,locked_at,expires_at,job_id "
+            "FROM risk_locks WHERE account_id=?",
+            (acct,),
+        ).fetchone()
+        if not row:
+            return None
+        lock = RiskCooldownLock.model_validate(dict(row))
+        if lock.expires_at <= utc_now():
+            return None
+        return lock
+
+    def clear_risk_lock(self, account_id: str = "default") -> bool:
+        acct = (account_id or "default").strip() or "default"
+        return (
+            self.conn.execute("DELETE FROM risk_locks WHERE account_id=?", (acct,)).rowcount > 0
+        )
+
+    def get_pipeline_stats(self, job_id: str, *, account_id: str = "default") -> dict[str, Any]:
         midnight = local_midnight_utc()
+        one_hour_ago = utc_now() - timedelta(hours=1)
+        acct = (account_id or "default").strip() or "default"
         latest = self.get_latest_run(job_id)
+        lock = self.get_active_risk_lock(acct)
         counts = dict(
             self.conn.execute(
                 "SELECT state,count(*) FROM candidates WHERE job_id=? GROUP BY state", (job_id,)
@@ -366,11 +434,22 @@ class AutoBossRepository:
         )
         return {
             "job_id": job_id,
+            "account_id": acct,
             "total_candidates": sum(counts.values()),
             "by_state": counts,
             "actions_today": {
                 a.value: self.count_actions_since(job_id, a, midnight) for a in ActionType
             },
+            "account_actions_today": {
+                a.value: self.count_actions_since(job_id, a, midnight, account_id=acct)
+                for a in ActionType
+            },
+            "account_actions_last_hour": {
+                ActionType.SEARCH.value: self.count_actions_since(
+                    job_id, ActionType.SEARCH, one_hour_ago, account_id=acct
+                )
+            },
+            "risk_lock": lock.model_dump(mode="json") if lock else None,
             "total_evaluations": self.conn.execute(
                 "SELECT count(*) FROM evaluations WHERE job_id=?", (job_id,)
             ).fetchone()[0],

@@ -3,6 +3,7 @@ cdp:
   port: 9222
   chrome_path: null
   user_data_dir: "data/chrome_profile"
+  account_id: "default"       # Multi-account isolation: named account -> data/chrome_profile_<account_id>
   connect_timeout_sec: 15.0
   request_timeout_sec: 30.0
   boss_recruiter_url: "https://www.zhipin.com/web/chat/recommend"

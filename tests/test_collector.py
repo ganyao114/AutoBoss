@@ -209,12 +209,14 @@ def limiter(repo):
 
 @pytest.mark.parametrize("kind", [ActionType.GREET, ActionType.DETAIL_VIEW])
 def test_quota(repo, limiter, kind):
-    repo.record_action(ActionRecord(job_id="other", action_type=kind))
+    # Actions from another account or yesterday do not consume this account's daily quota.
+    repo.record_action(ActionRecord(job_id="other", account_id="other_acct", action_type=kind))
     repo.record_action(
         ActionRecord(job_id="j", action_type=kind, created_at=utc_now() - timedelta(days=1))
     )
     assert limiter.check_quota(kind) == 1
-    repo.record_action(ActionRecord(job_id="j", action_type=kind))
+    # Cross-job actions on the same account DO consume the account-scoped quota.
+    repo.record_action(ActionRecord(job_id="other_job", action_type=kind))
     with pytest.raises(QuotaExceededError) as err:
         limiter.check_quota(kind)
     assert (err.value.action_type, err.value.used, err.value.limit) == (kind, 1, 1)
@@ -228,7 +230,7 @@ async def test_delays_and_risk(limiter):
         await limiter.sleep_greet(),
     ]
     assert limiter._sleep.await_args_list == [call(delay) for delay in waits]
-    for value, (low, high) in zip(waits, [(3, 7.5), (20, 45), (8, 18), (10, 22)], strict=True):
+    for value, (low, high) in zip(waits, [(4, 9), (25, 55), (8, 18), (10, 22)], strict=True):
         assert low < value < high
     limiter.check_risk_signal(None)
     with pytest.raises(CircuitBreakerError, match="captcha"):

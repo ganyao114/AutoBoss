@@ -14,6 +14,7 @@ async def test_registered_workflows(tmp_path, monkeypatch):
     expected = {
         "launch_browser",
         "check_environment",
+        "clear_risk_lock",
         "configure_job",
         "collect_candidates",
         "fetch_candidate_detail",

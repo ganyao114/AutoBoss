@@ -10,7 +10,7 @@
 
 ## 核心特性
 
-* **低风控原生 CDP 采集**：直接连接本机手工登录的独立 Chrome Profile（自动设置 `127.0.0.1`/`localhost` 绕过本地代理），通过 CDP `Network` 域被动监听页面原生 API JSON，绕开前端字体混淆反爬；遇验证码/风控异常立即触发熔断器保存断点。
+* **低风控原生 CDP 采集与反封硬防线**：直接连接本机手工登录的独立 Chrome Profile（自动绕过本地代理，并支持按 `cdp.account_id` 为多账号自动隔离独立 `user_data_dir`），严格通过页面真实导航/滚动 + CDP `Network` 被动抓包（**禁止裸调 `fetch('/wapi/...')` 批量扫接口**）。内置账号级（跨岗位累加）**小时/日搜人配额**（默认每小时 ≤ 12 次、每日 ≤ 35 次）、换词 **`25–55s`** 冷却、每 12 次请求强制 **`2–4 分钟`** 拟人休眠、单轮最多 2 城限制，以及 **SQLite 持久化 24h 全局风控冷却锁**（触发 `code=36/37/17/429` 或验证码即跨进程锁死，直至人工解封并通过 `unlock-risk --yes` 显式解锁）。
 * **三级 AI 筛选漏斗（省 80%+ 成本）**：
   * **L1 规则硬过滤（0 Token）**：薪资区间、年限、学历、活跃度、已沟通、公司排除等确定性过滤，记录淘汰原因供复盘。
   * **L2 文本 LLM 批量初筛**：支持送审前 PII 脱敏（隐藏姓名/手机号/微信/邮箱/身份证），并发输出 S/A/B/C 分层与 0–100 初分。
@@ -100,8 +100,8 @@ autoboss purge --older-than 14
 }
 ```
 
-### 16 个内置 MCP 工具
-* **浏览器与环境**：`autoboss_launch_browser`（启动登录浏览器）、`autoboss_check_environment`（核验登录态与配额）
+### 17 个内置 MCP 工具
+* **浏览器、环境与风控锁**：`autoboss_launch_browser`（按 `account_id` 启动隔离 Chrome Profile）、`autoboss_check_environment`（核验登录态、风险冷却锁与小时/日配额）、`autoboss_clear_risk_lock`（查看或人工恢复后显式解除持久化风控冷却锁）
 * **沟通收件箱（主动发消息/新招呼）**：`autoboss_list_inbound_candidates`（列出新招呼/未读主动消息并支持按职位过滤与入库）、`autoboss_inspect_inbound_candidate`（只读点开会话提取在线简历、聊天记录与 Canvas 截图）
 * **岗位配置与市场校准**：`autoboss_configure_job`（自然语言生成 `profile.yaml`）、`autoboss_market_calibration`（薪资带与高频词分析）
 * **Agent 原生筛选闭环（零外部 API Key）**：`autoboss_collect_candidates`（采集 + L1 过滤返回候选人给 Agent 审阅）、`autoboss_fetch_candidate_detail`（抓取详情/Canvas 截图）、`autoboss_save_evaluation`（写入 Agent 评分与话术）

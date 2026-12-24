@@ -853,6 +853,7 @@ class BossInboxCollector:
                 ActionRecord(
                     expect_id=data_id,
                     job_id=job_id or "inbox",
+                    account_id=self.rate_limiter.account_id,
                     action_type=ActionType.DETAIL_VIEW,
                     status="FAILED",
                     payload={"source": "boss_inbox", "reason": "item_not_found"},
@@ -997,6 +998,7 @@ class BossInboxCollector:
             ActionRecord(
                 expect_id=data_id,
                 job_id=job_id or "inbox",
+                account_id=self.rate_limiter.account_id,
                 action_type=ActionType.DETAIL_VIEW,
                 status="SUCCESS",
                 payload={
@@ -1007,6 +1009,8 @@ class BossInboxCollector:
                 },
             )
         )
+        if await self.rate_limiter.sleep_batch_rest_if_needed() > 0:
+            self.rate_limiter.check_risk_signal(self.sniffer.risk_signal)
 
         existing = self.repo.get_candidate(job_id, data_id) if job_id else None
         meta = parse_inbox_header_metadata(header_summary or detail_text)

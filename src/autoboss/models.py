@@ -195,15 +195,26 @@ class RunRecord(BaseModel):
 
 
 class ActionRecord(BaseModel):
-    """Audit log row for platform actions and daily quota enforcement."""
+    """Audit log row for platform actions and daily/hourly quota enforcement."""
 
     action_id: int | None = None
     expect_id: str = ""
     job_id: str
+    account_id: str = "default"
     action_type: ActionType
     status: str = "SUCCESS"
     payload: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class RiskCooldownLock(BaseModel):
+    """Persistent account-level cooldown lock written when platform risk triggers."""
+
+    account_id: str = "default"
+    reason: str
+    locked_at: datetime = Field(default_factory=utc_now)
+    expires_at: datetime
+    job_id: str = ""
 
 
 class CandidateDetailBundle(BaseModel):

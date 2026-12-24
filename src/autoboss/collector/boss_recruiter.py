@@ -23,6 +23,7 @@ from autoboss.screener.pii import mask_name
 from autoboss.storage.repository import AutoBossRepository
 
 from .base import (
+    BOSS_CITY_CODES,
     PassiveCollector,
     field_text,
     parse_age,
@@ -30,7 +31,12 @@ from .base import (
     parse_years_experience,
     skill_names,
 )
-from .rate_limiter import ApprovalRequiredError, CircuitBreakerError, RateLimiter
+from .rate_limiter import (
+    ApprovalRequiredError,
+    CircuitBreakerError,
+    QuotaExceededError,
+    RateLimiter,
+)
 
 LIST_API_PATTERNS = (
     r"wapi/zpitem/web/boss/search/geeks\.json\b",
@@ -246,26 +252,45 @@ class BossRecruiterCollector(PassiveCollector):
         search = profile.search
         if start_keyword_idx < 0:
             raise ValueError("start_keyword_idx cannot be negative")
+        unique_cities = list(dict.fromkeys(c.strip() for c in search.cities if c.strip()))
+        if len(unique_cities) > search.max_cities_per_run:
+            raise ValueError(
+                f"Configured {len(unique_cities)} cities exceeds max_cities_per_run="
+                f"{search.max_cities_per_run}"
+            )
         keywords = search.keywords or [""]
+        targets = (
+            [(kw, city) for city in unique_cities for kw in keywords]
+            if unique_cities
+            else [(kw, "") for kw in keywords]
+        )
         found: dict[str, CandidateRecord] = {}
         checkpoint = {"keyword_idx": start_keyword_idx, "collected": 0}
         urls = self.settings.cdp
         try:
             self._check()
-            for idx in range(start_keyword_idx, len(keywords)):
+            for idx in range(start_keyword_idx, len(targets)):
+                self._check()
+                self.rate_limiter.check_quota(ActionType.SEARCH)
                 if idx > start_keyword_idx:
-                    self._check()
                     await self.rate_limiter.sleep_keyword_cooldown()
                     self._check()
-                keyword = keywords[idx]
+                    self.rate_limiter.check_quota(ActionType.SEARCH)
+                keyword, city = targets[idx]
                 url = urls.boss_recruiter_url
-                if keyword:
-                    url = merge_query(urls.boss_search_url, keywords=keyword)
+                if keyword or city:
+                    params: dict[str, str] = {}
+                    if keyword:
+                        params["keywords"] = keyword
+                    if city:
+                        params["city"] = BOSS_CITY_CODES.get(city, city)
+                    url = merge_query(urls.boss_search_url, **params)
                 self.repo.record_action(
                     ActionRecord(
                         job_id=profile.job.id,
+                        account_id=self.rate_limiter.account_id,
                         action_type=ActionType.SEARCH,
-                        payload={"keyword": keyword},
+                        payload={"keyword": keyword, **({"city": city} if city else {})},
                     )
                 )
                 async for payload in self._pages(url, _LIST, search.max_pages_per_keyword):
@@ -279,7 +304,7 @@ class BossRecruiterCollector(PassiveCollector):
                         if len(found) >= search.max_new_candidates_per_run:
                             return list(found.values()), checkpoint
                 checkpoint["keyword_idx"] = idx + 1
-        except CircuitBreakerError as exc:
+        except (CircuitBreakerError, QuotaExceededError) as exc:
             exc.checkpoint = checkpoint
             exc.partial_candidates = list(found.values())
             raise
@@ -372,6 +397,8 @@ class BossRecruiterCollector(PassiveCollector):
             share_url=candidate.share_url,
             screenshot_paths=candidate.screenshot_paths,
         )
+        if await self.rate_limiter.sleep_batch_rest_if_needed() > 0:
+            self._check()
         return candidate
 
     def _reserve(self, candidate: CandidateRecord, kind: ActionType) -> ActionRecord:
@@ -396,6 +423,7 @@ class BossRecruiterCollector(PassiveCollector):
             return self.repo.record_action(
                 ActionRecord(
                     job_id=candidate.job_id,
+                    account_id=self.rate_limiter.account_id,
                     expect_id=candidate.expect_id,
                     action_type=kind,
                     status="PENDING",

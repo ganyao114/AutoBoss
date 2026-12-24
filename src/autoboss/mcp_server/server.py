@@ -28,6 +28,7 @@ from autoboss.models import (
 )
 from autoboss.pipeline import (
     check_environment,
+    clear_risk_lock,
     export_existing_reports,
     fetch_single_candidate_detail,
     greet_approved_candidates,
@@ -61,13 +62,17 @@ def _resolve_path(raw: str | Path) -> Path:
     return path if path.is_absolute() else (_workdir() / path)
 
 
-def _load_resolved_settings(settings_path: str = DEFAULT_SETTINGS) -> AppSettings:
+def _load_resolved_settings(
+    settings_path: str = DEFAULT_SETTINGS, account_id: str | None = None
+) -> AppSettings:
     resolved_settings = _resolve_path(settings_path)
     dotenv = _workdir() / ".env"
     settings = load_settings(
         resolved_settings if resolved_settings.exists() else None,
         dotenv_path=dotenv if dotenv.exists() else None,
     )
+    if account_id is not None and account_id.strip():
+        settings.cdp.account_id = settings.cdp._validate_account_id(account_id)
     settings.cdp.user_data_dir = str(_resolve_path(settings.cdp.user_data_dir))
     settings.storage.db_path = str(_resolve_path(settings.storage.db_path))
     settings.storage.raw_dir = str(_resolve_path(settings.storage.raw_dir))
@@ -122,18 +127,37 @@ mcp = FastMCP("AutoBoss")
 async def autoboss_launch_browser(
     settings_path: str = DEFAULT_SETTINGS,
     start_url: str | None = None,
+    account_id: str | None = None,
 ) -> dict[str, Any]:
-    """Launch isolated Chrome/Edge on CDP port 9222 for manual BOSS Zhipin login."""
-    return await launch_login_browser(_load_resolved_settings(settings_path), start_url=start_url)
+    """Launch isolated Chrome/Edge on CDP port 9222 for manual BOSS login (per account_id)."""
+    return await launch_login_browser(
+        _load_resolved_settings(settings_path, account_id=account_id), start_url=start_url
+    )
 
 
 @mcp.tool()
 async def autoboss_check_environment(
-    settings_path: str = DEFAULT_SETTINGS, profile_path: str | None = None
+    settings_path: str = DEFAULT_SETTINGS,
+    profile_path: str | None = None,
+    account_id: str | None = None,
 ) -> dict[str, Any]:
-    """Check CDP connectivity, BOSS recruiter login tab, daily quotas and optional LLM settings."""
+    """Check CDP connectivity, BOSS login tab, account risk lock, hourly/daily quotas, and LLM."""
     profile = _load_resolved_profile(profile_path)[0] if profile_path else None
-    return await check_environment(_load_resolved_settings(settings_path), profile)
+    return await check_environment(
+        _load_resolved_settings(settings_path, account_id=account_id), profile
+    )
+
+
+@mcp.tool()
+def autoboss_clear_risk_lock(
+    confirm: bool = False,
+    settings_path: str = DEFAULT_SETTINGS,
+    account_id: str | None = None,
+) -> dict[str, Any]:
+    """Inspect or clear an account's persistent risk cooldown lock (confirm=True after recovery)."""
+    return clear_risk_lock(
+        _load_resolved_settings(settings_path, account_id=account_id), confirm=confirm
+    )
 
 
 @mcp.tool()

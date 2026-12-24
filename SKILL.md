@@ -8,9 +8,11 @@ description: Local-first AI candidate sourcing and resume screening workflow for
 Use this skill when screening candidates on BOSS Zhipin or local resume folders with AutoBoss.
 
 ## Safety & Compliance Rules
-1. **Never bypass CAPTCHAs, sliders, or verification gates.** If AutoBoss reports `CIRCUIT_BROKEN`, pause immediately and ask the user to resolve verification in Chrome.
-2. **Never greet unapproved candidates.** Always export the screening report, let the human review and approve specific `expect_id`s, preview greetings with `dry_run=True` first, and only execute greetings upon explicit user approval.
-3. **Keep candidate PII local.** Leave `privacy.mask_pii_before_llm: true` enabled when calling external LLM APIs and run `autoboss purge` periodically.
+1. **Never bypass CAPTCHAs, sliders, or verification gates.** If AutoBoss reports `CIRCUIT_BROKEN`, a persistent 24-hour SQLite risk lock is written for that `account_id`. Stop immediately, let the account rest and resolve verification manually in Chrome, and only clear the lock explicitly via `autoboss unlock-risk --yes` or `autoboss_clear_risk_lock(confirm=True)`.
+2. **Never bypass `RateLimiter` or fire raw `fetch('/wapi/...')` search bursts.** Always use passive browser navigation/scroll interception through AutoBoss collectors so frontend telemetry, hourly/daily account-wide `SEARCH` caps (`<=12/h`, `<=35/day`), `25-55s` keyword cooldowns, `2-4 min` batch rests, and `<=2` cities/run limits are enforced.
+3. **Isolate browser profiles per BOSS account.** Configure distinct `cdp.account_id` (or `AUTOBOSS_CDP_ACCOUNT_ID`) so each recruiter account uses its own Chrome `user_data_dir`, and never run bulk searches across two accounts on the same IP back-to-back.
+4. **Never greet unapproved candidates.** Always export the screening report, let the human review and approve specific `expect_id`s, preview greetings with `dry_run=True` first, and only execute greetings upon explicit user approval.
+5. **Keep candidate PII local.** Leave `privacy.mask_pii_before_llm: true` enabled when calling external LLM APIs and run `autoboss purge` periodically.
 
 ## Standard Workflow
 
@@ -64,3 +66,4 @@ When connected via FastMCP (`autoboss-mcp`), the user commands the Agent in natu
 11. `autoboss_export_report` -> generate Markdown decision dashboard & CSV
 12. `autoboss_greet_approved` -> preview (`dry_run=True` default) or send rate-limited greetings to `APPROVED` candidates
 13. `autoboss_list_inbound_candidates` / `autoboss_inspect_inbound_candidate` -> read proactively-messaged candidates in the BOSS chat inbox (新招呼/未读), inspect online resume & Canvas screenshot (read-only), and save to SQLite for AI scoring
+14. `autoboss_clear_risk_lock` -> inspect or explicitly clear an account's persistent risk cooldown lock (`confirm=True` required) after manual recovery

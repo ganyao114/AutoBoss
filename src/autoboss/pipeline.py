@@ -309,7 +309,8 @@ async def run_screening_pipeline(
         repo.upsert_job(profile, profile_yaml)
         previous = repo.get_latest_run(job_id, mode="boss") if resume and mode == "boss" else None
         start = previous.checkpoint.get("next_keyword_idx", 0) if previous else 0
-        if previous and (previous.status == "COMPLETED" or start >= len(profile.search.keywords)):
+        total_targets = len(profile.search.keywords or [""]) * max(1, len(profile.search.cities))
+        if previous and (previous.status == "COMPLETED" or start >= total_targets):
             start = 0
         run = RunRecord(run_id=uuid4().hex, job_id=job_id, mode=mode)
         repo.start_run(run)
@@ -317,6 +318,7 @@ async def run_screening_pipeline(
         try:
             async with AsyncExitStack() as stack:
                 collector = None
+                quota_exhausted = False
                 if mode == "demo":
                     candidates = build_demo_candidates(
                         job_id, screenshots_dir=Path(storage.screenshots_dir)
@@ -327,17 +329,27 @@ async def run_screening_pipeline(
                     )
                 else:
                     run.checkpoint["next_keyword_idx"] = start
-                    client, sniffer = await stack.enter_async_context(
-                        _browser(settings, cdp_client)
+                    limiter = RateLimiter(
+                        profile.rate_limit, repo, job_id, account_id=settings.cdp.account_id
                     )
-                    limiter = RateLimiter(profile.rate_limit, repo, job_id)
-                    collector = BossRecruiterCollector(client, sniffer, repo, limiter, settings)
                     try:
+                        # Fail fast before connecting to Chrome when locked or out of quota.
+                        limiter.check_risk_signal(None)
+                        limiter.check_quota(ActionType.SEARCH)
+                        client, sniffer = await stack.enter_async_context(
+                            _browser(settings, cdp_client)
+                        )
+                        collector = BossRecruiterCollector(client, sniffer, repo, limiter, settings)
                         candidates, run.checkpoint = await collector.collect_candidates(
                             profile, start_keyword_idx=start, raw_dir=Path(storage.raw_dir)
                         )
                     except CircuitBreakerError as exc:
                         _mark_break(run, exc)
+                        candidates = exc.partial_candidates
+                    except QuotaExceededError as exc:
+                        quota_exhausted = True
+                        stats.circuit_break_reason = str(exc)
+                        run.checkpoint.update(exc.checkpoint)
                         candidates = exc.partial_candidates
                     if "keyword_idx" in run.checkpoint:
                         run.checkpoint["next_keyword_idx"] = run.checkpoint["keyword_idx"]
@@ -349,8 +361,10 @@ async def run_screening_pipeline(
                     )
                     if stats.circuit_broken:
                         run.status = "CIRCUIT_BROKEN"
+                    elif quota_exhausted and not candidates:
+                        run.status = "QUOTA_EXCEEDED"
                     repo.update_run(run)
-                if stats.circuit_broken:
+                if stats.circuit_broken or (quota_exhausted and not candidates):
                     return PipelineResult(run=run)
                 passed.extend(_collect_l1(profile, repo, stats, queued))
                 if not skip_l2 and (passed or (shortlist and not skip_l3)):
@@ -360,7 +374,11 @@ async def run_screening_pipeline(
                             profile, settings, repo, run, passed, shortlist, llm, collector, skip_l3
                         )
 
-            run.status = "CIRCUIT_BROKEN" if stats.circuit_broken else "COMPLETED"
+            run.status = (
+                "CIRCUIT_BROKEN"
+                if stats.circuit_broken
+                else ("QUOTA_EXCEEDED" if quota_exhausted else "COMPLETED")
+            )
             run.ended_at = utc_now()
             bundles = repo.list_candidate_bundles(job_id, limit=500)
             paths = (
@@ -424,7 +442,11 @@ async def greet_approved_candidates(
     job_id = profile.job.id
     results = []
     with open_repository(settings) as repo:
-        limiter = RateLimiter(profile.rate_limit, repo, job_id)
+        limiter = RateLimiter(
+            profile.rate_limit, repo, job_id, account_id=settings.cdp.account_id
+        )
+        if not dry_run:
+            limiter.check_risk_signal(None)
         selected = set(expect_ids) if expect_ids is not None else None
         approved = repo.list_candidate_bundles(job_id, states=[CandidateState.APPROVED], limit=-1)
         async with AsyncExitStack() as stack:
@@ -505,7 +527,10 @@ async def run_market_calibration(
                 profile.rate_limit if profile else RateLimitConfig(),
                 repo,
                 profile.job.id if profile else "market",
+                account_id=settings.cdp.account_id,
             )
+            limiter.check_risk_signal(None)
+            limiter.check_quota(ActionType.SEARCH)
             async with _browser(settings, cdp_client, (MARKET_API_PATTERN,)) as (client, sniffer):
                 collector = BossMarketCollector(client, sniffer, limiter, settings)
                 _, analysis = await collector.scan_market(keyword, city, pages)
@@ -520,8 +545,9 @@ async def run_market_calibration(
 def pipeline_status(
     settings: AppSettings, job_id: str, profile: ProfileConfig | None = None
 ) -> dict[str, Any]:
+    account_id = settings.cdp.account_id
     with open_repository(settings) as repo:
-        status = repo.get_pipeline_stats(job_id)
+        status = repo.get_pipeline_stats(job_id, account_id=account_id)
         limits = profile.rate_limit if profile else RateLimitConfig()
         if profile is None:
             row = repo.conn.execute(
@@ -531,22 +557,52 @@ def pipeline_status(
                 saved = yaml.safe_load(row[0])
                 if isinstance(saved, dict) and saved.get("rate_limit") is not None:
                     limits = RateLimitConfig.model_validate(saved["rate_limit"])
-        limiter = RateLimiter(limits, repo, job_id)
-        remaining = {}
-        for kind in (ActionType.DETAIL_VIEW, ActionType.GREET):
-            try:
-                remaining[kind.value] = limiter.check_quota(kind)
-            except QuotaExceededError:
-                remaining[kind.value] = 0
-        status["remaining_today"] = remaining
+        limiter = RateLimiter(limits, repo, job_id, account_id=account_id)
+        snap = limiter.quota_snapshot()
+        status["quota_scope"] = snap["quota_scope"]
+        status["remaining_today"] = snap["remaining_today"]
+        status["search_remaining_hour"] = snap["search_remaining_hour"]
+        status["search_remaining_today"] = snap["search_remaining_today"]
+        status["risk_lock"] = snap["risk_lock"]
         return status
+
+
+def clear_risk_lock(settings: AppSettings, *, confirm: bool = False) -> dict[str, Any]:
+    """Inspect or explicitly clear an account's persistent risk cooldown lock."""
+    account_id = settings.cdp.account_id
+    with open_repository(settings) as repo:
+        active = repo.get_active_risk_lock(account_id)
+        if not confirm:
+            return {
+                "account_id": account_id,
+                "cleared": False,
+                "risk_lock": active.model_dump(mode="json") if active else None,
+                "message": (
+                    "Pass confirm=True only after resolving BOSS verification and resting."
+                    if active
+                    else "No active risk cooldown lock."
+                ),
+            }
+        cleared = repo.clear_risk_lock(account_id)
+        return {
+            "account_id": account_id,
+            "cleared": cleared,
+            "risk_lock": None,
+            "message": (
+                f"Cleared risk cooldown lock for account '{account_id}'."
+                if cleared
+                else f"No risk cooldown lock was stored for account '{account_id}'."
+            ),
+        }
 
 
 async def check_environment(settings: AppSettings, profile: ProfileConfig | None) -> dict[str, Any]:
     cfg = settings.cdp
-    result = {
+    result: dict[str, Any] = {
         "cdp": False,
         "login_tab": False,
+        "account_id": cfg.account_id,
+        "user_data_dir": cfg.resolved_user_data_dir(),
         "profile": profile.job.id if profile else None,
         "llm_provider": settings.llm.provider,
         "api_key_set": bool(settings.llm.api_key.strip()),
@@ -572,12 +628,19 @@ async def check_environment(settings: AppSettings, profile: ProfileConfig | None
     except CDPConnectionError as exc:
         result["cdp_error"] = str(exc)
     if profile:
-        result["remaining_today"] = pipeline_status(settings, profile.job.id, profile)[
-            "remaining_today"
-        ]
+        pstatus = pipeline_status(settings, profile.job.id, profile)
+        result["remaining_today"] = pstatus["remaining_today"]
+        result["search_remaining_hour"] = pstatus["search_remaining_hour"]
+        result["search_remaining_today"] = pstatus["search_remaining_today"]
+        result["risk_lock"] = pstatus["risk_lock"]
     else:
-        with open_repository(settings):
-            pass
+        with open_repository(settings) as repo:
+            limiter = RateLimiter(RateLimitConfig(), repo, "default", account_id=cfg.account_id)
+            snap = limiter.quota_snapshot()
+            result["remaining_today"] = snap["remaining_today"]
+            result["search_remaining_hour"] = snap["search_remaining_hour"]
+            result["search_remaining_today"] = snap["search_remaining_today"]
+            result["risk_lock"] = snap["risk_lock"]
     result["database"] = settings.storage.db_path
     return result
 
@@ -600,6 +663,8 @@ async def launch_login_browser(
             "launched": False,
             "already_running": True,
             "pid": None,
+            "account_id": cfg.account_id,
+            "user_data_dir": cfg.resolved_user_data_dir(),
             "cdp_host": cfg.host,
             "cdp_port": cfg.port,
             "login_tab": login_tab,
@@ -612,6 +677,8 @@ async def launch_login_browser(
             "launched": True,
             "already_running": False,
             "pid": proc.pid,
+            "account_id": cfg.account_id,
+            "user_data_dir": cfg.resolved_user_data_dir(),
             "cdp_host": cfg.host,
             "cdp_port": cfg.port,
             "login_tab": False,
@@ -660,7 +727,11 @@ async def fetch_single_candidate_detail(
         if cand is None:
             raise ValueError(f"Candidate not found: {expect_id}")
         if cand.source == "boss_recruiter":
-            limiter = RateLimiter(profile.rate_limit, repo, job_id)
+            limiter = RateLimiter(
+                profile.rate_limit, repo, job_id, account_id=settings.cdp.account_id
+            )
+            limiter.check_risk_signal(None)
+            limiter.check_quota(ActionType.DETAIL_VIEW)
             async with _browser(settings, cdp_client) as (client, sniffer):
                 collector = BossRecruiterCollector(client, sniffer, repo, limiter, settings)
                 await collector.fetch_candidate_detail(cand, detail_url=detail_url)
@@ -721,7 +792,10 @@ async def list_inbound_candidates(
     job_id = save_to_job_id or (profile.job.id if profile else "")
     limits = profile.rate_limit if profile else RateLimitConfig()
     with open_repository(settings) as repo:
-        limiter = RateLimiter(limits, repo, job_id or "inbox")
+        limiter = RateLimiter(
+            limits, repo, job_id or "inbox", account_id=settings.cdp.account_id
+        )
+        limiter.check_risk_signal(None)
         async with _browser(settings, cdp_client, INBOX_API_PATTERNS) as (client, sniffer):
             collector = BossInboxCollector(client, sniffer, repo, limiter, settings)
             result = await collector.list_inbound_candidates(
@@ -774,7 +848,11 @@ async def inspect_inbound_candidate(
     resolved_job_id = job_id or (profile.job.id if profile else "")
     limits = profile.rate_limit if profile else RateLimitConfig()
     with open_repository(settings) as repo:
-        limiter = RateLimiter(limits, repo, resolved_job_id or "inbox")
+        limiter = RateLimiter(
+            limits, repo, resolved_job_id or "inbox", account_id=settings.cdp.account_id
+        )
+        limiter.check_risk_signal(None)
+        limiter.check_quota(ActionType.DETAIL_VIEW)
         async with _browser(settings, cdp_client, INBOX_API_PATTERNS) as (client, sniffer):
             collector = BossInboxCollector(client, sniffer, repo, limiter, settings)
             return await collector.inspect_candidate(

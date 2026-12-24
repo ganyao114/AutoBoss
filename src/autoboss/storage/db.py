@@ -31,7 +31,13 @@ CREATE TABLE IF NOT EXISTS evaluations (
 );
 CREATE TABLE IF NOT EXISTS actions (
     action_id INTEGER PRIMARY KEY AUTOINCREMENT, expect_id TEXT, job_id TEXT,
+    account_id TEXT NOT NULL DEFAULT 'default',
     action_type TEXT, status TEXT, payload_json TEXT, created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS risk_locks (
+    account_id TEXT PRIMARY KEY, reason TEXT NOT NULL,
+    locked_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+    job_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS candidate_state ON candidates(job_id, state);
 CREATE INDEX IF NOT EXISTS evaluation_stage
@@ -55,6 +61,18 @@ class Database:
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
                     conn.execute(statement)
+            # Safe forward migration for existing DBs created before account_id existed.
+            action_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(actions)").fetchall()
+            }
+            if "account_id" not in action_cols:
+                conn.execute(
+                    "ALTER TABLE actions ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS action_account_time "
+                "ON actions(account_id, action_type, created_at)"
+            )
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

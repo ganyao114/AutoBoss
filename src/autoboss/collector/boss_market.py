@@ -7,29 +7,17 @@ from typing import Any
 from autoboss.cdp.client import CDPClient
 from autoboss.cdp.network_sniffer import CDPNetworkSniffer
 from autoboss.config import AppSettings, ProfileConfig
-from autoboss.models import MarketAnalysis, MarketJobRecord
+from autoboss.models import ActionRecord, ActionType, MarketAnalysis, MarketJobRecord
 
-from .base import PassiveCollector, field_text, parse_salary_range_k, skill_names
+from .base import (
+    BOSS_CITY_CODES,
+    PassiveCollector,
+    field_text,
+    parse_salary_range_k,
+    skill_names,
+)
 from .boss_recruiter import merge_query
 from .rate_limiter import RateLimiter
-
-BOSS_CITY_CODES = {
-    "全国": "100010000",
-    "北京": "101010100",
-    "上海": "101020100",
-    "广州": "101280100",
-    "深圳": "101280600",
-    "杭州": "101210100",
-    "成都": "101270100",
-    "南京": "101190100",
-    "武汉": "101200100",
-    "西安": "101110100",
-    "苏州": "101190400",
-    "天津": "101030100",
-    "重庆": "101040100",
-    "长沙": "101250100",
-    "厦门": "101230200",
-}
 
 MARKET_API_PATTERN = r"wapi/zpgeek/search/joblist\b"
 
@@ -110,6 +98,16 @@ class BossMarketCollector(PassiveCollector):
     ) -> tuple[list[MarketJobRecord], MarketAnalysis]:
         if pages < 1:
             raise ValueError("pages must be positive")
+        self._check()
+        self.rate_limiter.check_quota(ActionType.SEARCH)
+        self.rate_limiter.repo.record_action(
+            ActionRecord(
+                job_id=self.rate_limiter.job_id,
+                account_id=self.rate_limiter.account_id,
+                action_type=ActionType.SEARCH,
+                payload={"source": "market_scan", "keyword": keyword, "city": city},
+            )
+        )
         url = merge_query(
             self.settings.cdp.boss_market_url, query=keyword, city=BOSS_CITY_CODES.get(city, city)
         )
